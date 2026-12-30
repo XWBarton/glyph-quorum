@@ -359,9 +359,10 @@ code { font-family: var(--mono); }
 .panel-foot { display: flex; align-items: center; justify-content: center; gap: 6px; height: 34px; flex-shrink: 0; border-top: 1px solid var(--line); background: var(--surface-2); font-size: 12px; color: var(--subtext); }
 .panel-foot .icon-btn { width: 24px; height: 24px; border-radius: 6px; font-size: 15px; }
 .editor-panel:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.preview-scroll { flex: 1; overflow: auto; background: var(--canvas); padding: 14px 0; }
+.preview-scroll { flex: 1; overflow: auto; overscroll-behavior: contain; touch-action: pan-x pan-y; background: var(--canvas); padding: 14px 0; }
 .preview-page { margin: 0 auto 14px; background: #fff; box-shadow: 0 1px 3px rgba(15, 23, 42, .12), 0 4px 14px rgba(15, 23, 42, .08); }
-.preview-page canvas { display: block; width: 100%; height: 100%; }
+/* The page itself takes the touches: a canvas swapped out mid-pinch would take the gesture with it. */
+.preview-page canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
 .banner { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 7px 14px; font-size: 13px; color: var(--warn-text); background: var(--warn-bg); border-bottom: 1px solid var(--warn-line); flex-shrink: 0; }
 
 @media (max-width: 1180px) { .hide-medium { display: none !important; } }
@@ -375,6 +376,31 @@ code { font-family: var(--mono); }
   .ed-title { max-width: 120px; }
 }
 @media (max-width: 900px)  { .ed-body { padding: 6px; gap: 6px; } .ed-title { max-width: 160px; } }
+
+.sidebar { flex: none; width: var(--sidebar-w); flex-direction: column; }
+.side-head { display: flex; align-items: center; flex-shrink: 0; border-bottom: 1px solid var(--line); }
+.side-head .icon-btn { margin: 0 4px; }
+.side-toggle { position: relative; }
+.side-toggle.on { color: var(--accent); }
+.side-toggle-count { position: absolute; top: -3px; right: -5px; min-width: 16px; padding: 0 4px; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; color: var(--surface); background: var(--accent); border-radius: 8px; }
+/* Too narrow for three columns: the sidebar slides over the document instead of squeezing it. */
+@media (max-width: 900px) {
+  .ed-body { position: relative; }
+  .sidebar { position: absolute; z-index: 20; top: 6px; right: 6px; bottom: 6px; max-width: calc(100% - 12px); box-shadow: var(--shadow-lg); }
+}
+
+/* Tapping a button twice (zoom, font size) must not zoom the page. */
+.ed-top, .ed-body { touch-action: manipulation; }
+@media (pointer: coarse) {
+  .icon-btn { width: 36px; height: 36px; }
+  .panel-foot { height: 42px; }
+  .panel-foot .icon-btn { width: 36px; height: 34px; }
+  /* Safari zooms the page in when a field with smaller text is focused. */
+  .sidebar textarea, .sidebar select, .modal input, .modal textarea, .modal select { font-size: 16px !important; }
+}
+/* iPadOS draws the system caret of Monaco's hidden input as well, trailing behind the editor's own.
+   While composing (.ime-input) that caret is the only one, so it stays. */
+.monaco-editor .inputarea:not(.ime-input) { caret-color: transparent !important; }
 
 /* Asset tiles in the editor sidebar */
 .asset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -505,7 +531,7 @@ a.btn:hover { text-decoration: none; }
 
 /* ── Sidebar: tabs, references panel, draggable files ────────────────────── */
 
-.side-tabs { overflow-x: auto; scrollbar-width: none; }
+.side-tabs { display: flex; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .side-tabs::-webkit-scrollbar { display: none; }
 .side-count { display: inline-block; min-width: 16px; margin-left: 4px; padding: 0 4px; font-size: 10px; line-height: 15px; text-align: center; color: var(--subtext); background: var(--track); border-radius: 8px; }
 .side-tabs [aria-selected="true"] .side-count { color: var(--accent); background: var(--accent-soft); }
@@ -542,3 +568,5 @@ a.btn:hover { text-decoration: none; }
 .asset-name-row .input { flex: 1; min-width: 0; }
 .asset-name-ext { font-family: var(--mono); font-size: 13px; color: var(--subtext); }
 .asset .ren { right: 30px; }
+/* No hover to reveal these on a touch screen. */
+@media (hover: none) { .asset .icon-btn { opacity: 1; } }

@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useCallback, useLayoutEffect } from 'react'
+import React, { memo, useRef, useEffect, useState, useCallback, useLayoutEffect } from 'react'
 import * as pdfjsLib from 'pdfjs-dist'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 // @ts-ignore
@@ -18,13 +18,20 @@ interface Loaded { doc: PDFDocumentProxy; version: number; sizes: { w: number; h
 
 const GUTTER = 28
 const MAX_CANVAS_PIXELS = 16_000_000
+const MIN_ZOOM = 0.25
+const MAX_ZOOM = 3
+/** While zooming, pages are stretched; they are redrawn sharply once the zoom has settled for this long. */
+const ZOOM_SETTLE_MS = 140
+
+/** Safari's own pinch events (trackpads, and touch alongside the standard touch events). */
+interface GestureEvent extends UIEvent { scale: number; clientX: number; clientY: number }
 
 /**
  * PDF preview that only rasterises the pages near the viewport.
  * Page containers persist between compiles and each canvas is swapped in place once
  * its replacement is ready, so typing never causes flicker or a scroll jump.
  */
-export function Preview({ pdfBytes, error, isCompiling, onLocate }: Props) {
+export const Preview = memo(function Preview({ pdfBytes, error, isCompiling, onLocate }: Props) {
   const scrollRef  = useRef<HTMLDivElement>(null)
   const pageRefs   = useRef<(HTMLDivElement | null)[]>([])
   const visible    = useRef(new Set<number>())
@@ -35,6 +42,10 @@ export function Preview({ pdfBytes, error, isCompiling, onLocate }: Props) {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [zoom, setZoom]     = useState(1)
   const [width, setWidth]   = useState(0)
+  const zoomRef    = useRef(1)
+  const drawnScale = useRef(0)
+  /** The spot on a page to hold still under the pointer or fingers while the scale changes. */
+  const anchor     = useRef<{ index: number; fx: number; fy: number; x: number; y: number } | null>(null)
 
   // Track container width so pages re-fit when the panel is resized
   useLayoutEffect(() => {
@@ -124,13 +135,41 @@ export function Preview({ pdfBytes, error, isCompiling, onLocate }: Props) {
   // …and refresh the ones already on screen whenever the document or scale changes.
   useEffect(() => {
     if (!loaded || scale <= 0) return
-    const t = setTimeout(() => visible.current.forEach(renderPage), 0)
+    const zooming = drawnScale.current !== 0 && drawnScale.current !== scale
+    const t = setTimeout(() => { drawnScale.current = scale; visible.current.forEach(renderPage) }, zooming ? ZOOM_SETTLE_MS : 0)
     return () => clearTimeout(t)
   }, [loaded, scale, renderPage])
 
-  const changeZoom = useCallback((delta: number) => {
-    setZoom(z => Math.min(3, Math.max(0.25, Math.round((z + delta) * 100) / 100)))
+  /** Zoom, keeping whatever is at this point of the screen (default: the middle of the panel) where it is. */
+  const zoomTo = useCallback((next: number, clientX?: number, clientY?: number) => {
+    const root = scrollRef.current
+    const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next))
+    if (!root || z === zoomRef.current) return
+    const box = root.getBoundingClientRect()
+    const x = clientX ?? box.left + box.width / 2
+    const y = clientY ?? box.top + box.height / 2
+    // The page under the point, or the nearest one above it.
+    let index = -1
+    pageRefs.current.forEach((el, i) => { if (el && (index < 0 || el.getBoundingClientRect().top <= y)) index = i })
+    const page = pageRefs.current[index]?.getBoundingClientRect()
+    anchor.current = page ? { index, fx: (x - page.left) / page.width, fy: (y - page.top) / page.height, x, y } : null
+    zoomRef.current = z
+    setZoom(z)
   }, [])
+
+  useLayoutEffect(() => {
+    const a = anchor.current
+    const root = scrollRef.current
+    const page = a && pageRefs.current[a.index]?.getBoundingClientRect()
+    anchor.current = null
+    if (!a || !root || !page) return
+    root.scrollLeft += page.left + a.fx * page.width - a.x
+    root.scrollTop += page.top + a.fy * page.height - a.y
+  }, [zoom])
+
+  const changeZoom = useCallback((delta: number) => {
+    zoomTo(Math.round((zoomRef.current + delta) * 100) / 100)
+  }, [zoomTo])
 
   // A click on a page: links are followed here, anything else is the caller's (it moves the cursor).
   const onPageClick = useCallback(async (e: React.MouseEvent<HTMLDivElement>, index: number) => {
@@ -161,11 +200,61 @@ export function Preview({ pdfBytes, error, isCompiling, onLocate }: Props) {
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return
       e.preventDefault()
-      changeZoom(e.deltaY < 0 ? 0.1 : -0.1)
+      // Trackpad pinches arrive as many small steps, wheel notches as single large ones.
+      const step = Math.max(-10, Math.min(10, e.deltaMode ? e.deltaY * 10 : e.deltaY))
+      zoomTo(zoomRef.current * Math.exp(-step / 100), e.clientX, e.clientY)
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [changeZoom])
+  }, [zoomTo])
+
+  // Pinching zooms the preview rather than the whole page. Touch screens report the fingers; Safari
+  // also sends its own gesture events, which are the only sign of a pinch on a trackpad there.
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    let pinch: { distance: number; zoom: number } | null = null
+    let gestureZoom = 1
+    let frame = 0
+    const apply = (z: number, x: number, y: number) => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => zoomTo(z, x, y))
+    }
+    const measure = ({ touches: [a, b] }: TouchEvent) => ({
+      distance: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+      x: (a.clientX + b.clientX) / 2,
+      y: (a.clientY + b.clientY) / 2,
+    })
+    const onTouch = (e: TouchEvent) => {
+      if (e.touches.length !== 2) { pinch = null; return }
+      e.preventDefault()
+      const { distance, x, y } = measure(e)
+      if (!pinch) pinch = { distance, zoom: zoomRef.current }
+      else apply(pinch.zoom * (distance / pinch.distance), x, y)
+    }
+    const onGestureStart = (e: Event) => { e.preventDefault(); gestureZoom = zoomRef.current }
+    const onGestureChange = (e: Event) => {
+      e.preventDefault()
+      const g = e as GestureEvent
+      if (!pinch) apply(gestureZoom * g.scale, g.clientX, g.clientY)
+    }
+    const active = { passive: false }
+    el.addEventListener('touchstart', onTouch, active)
+    el.addEventListener('touchmove', onTouch, active)
+    el.addEventListener('touchend', onTouch, active)
+    el.addEventListener('touchcancel', onTouch, active)
+    el.addEventListener('gesturestart', onGestureStart, active)
+    el.addEventListener('gesturechange', onGestureChange, active)
+    return () => {
+      cancelAnimationFrame(frame)
+      el.removeEventListener('touchstart', onTouch)
+      el.removeEventListener('touchmove', onTouch)
+      el.removeEventListener('touchend', onTouch)
+      el.removeEventListener('touchcancel', onTouch)
+      el.removeEventListener('gesturestart', onGestureStart)
+      el.removeEventListener('gesturechange', onGestureChange)
+    }
+  }, [zoomTo])
 
   return (
     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' }}>
@@ -198,7 +287,7 @@ export function Preview({ pdfBytes, error, isCompiling, onLocate }: Props) {
       {loaded && (
         <div className="panel-foot">
           <button className="icon-btn" onClick={() => changeZoom(-0.1)} aria-label="Zoom out">−</button>
-          <button onClick={() => setZoom(1)} title="Fit to width" style={{ fontSize: 12, color: 'var(--subtext)', background: 'none', border: 'none', minWidth: 44, textAlign: 'center' }}>
+          <button onClick={() => zoomTo(1)} title="Fit to width" style={{ fontSize: 12, color: 'var(--subtext)', background: 'none', border: 'none', minWidth: 44, textAlign: 'center' }}>
             {Math.round(zoom * 100)}%
           </button>
           <button className="icon-btn" onClick={() => changeZoom(0.1)} aria-label="Zoom in">+</button>
@@ -207,4 +296,4 @@ export function Preview({ pdfBytes, error, isCompiling, onLocate }: Props) {
       )}
     </div>
   )
-}
+})

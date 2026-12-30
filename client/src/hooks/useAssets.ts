@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useMemo } from 'react'
 import { api } from '../lib/api'
 
 export interface Asset {
@@ -78,5 +78,6 @@ export function useAssets(docId: string) {
     return r.name
   }, [docId, refresh])
 
-  return { assets, uploading, error, refresh, upload, create, remove, rename }
+  return useMemo(() => ({ assets, uploading, error, refresh, upload, create, remove, rename }),
+    [assets, uploading, error, refresh, upload, create, remove, rename])
 }

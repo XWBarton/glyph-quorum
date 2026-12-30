@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import MonacoEditor, { loader, type OnMount } from '@monaco-editor/react'
 import * as monaco from 'monaco-editor'
 // @ts-ignore
@@ -11,7 +11,7 @@ import { SlashCommandPalette } from './SlashCommandPalette'
 import { ASSET_DRAG_TYPE, imageMarkup } from '../lib/assetDrag'
 import { registerTypstFormatter } from '../lib/formatter'
 import type { Comment, Change } from '../hooks/useCollab'
-import { loadSpellChecker, findSpellIssues, registerSpellCodeActions, updateSpellController, type SpellChecker, type SpellIssue } from '../lib/spellcheck'
+import { findSpellIssues, registerSpellCodeActions, updateSpellController, type SpellIssue } from '../lib/spellcheck'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 ;(self as any).MonacoEnvironment = { getWorker: () => new editorWorker() }
@@ -27,6 +27,9 @@ document.fonts?.ready.then(() => monaco.editor.remeasureFonts())
 
 const SPELL_CHECK_DEBOUNCE_MS = 500
 
+const sameIssues = (a: SpellIssue[], b: SpellIssue[]) =>
+  a.length === b.length && a.every((x, i) => x.word === b[i].word && x.lineNumber === b[i].lineNumber && x.startColumn === b[i].startColumn)
+
 interface PaletteState {
   open: boolean
   x: number
@@ -37,7 +40,8 @@ interface PaletteState {
 
 interface Props {
   onMount: (ed: monaco.editor.IStandaloneCodeEditor) => void
-  onContentChange: (text: string) => void
+  /** The text changed. Called on every keystroke, so read the editor's value only when it is needed. */
+  onContentChange: () => void
   fontSize: number
   comments: Comment[]
   changes: Change[]
@@ -51,7 +55,7 @@ interface Props {
   onDropFiles?: (files: File[], position: monaco.IPosition) => void
 }
 
-export function Editor({ onMount: onMountProp, onContentChange, fontSize, comments, changes, spellCheckEnabled, dictionary, onAddToDictionary, readOnly = false, onPasteImage, onDropFiles }: Props) {
+export const Editor = memo(function Editor({ onMount: onMountProp, onContentChange, fontSize, comments, changes, spellCheckEnabled, dictionary, onAddToDictionary, readOnly = false, onPasteImage, onDropFiles }: Props) {
   const editorRef      = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const themeName      = useTheme().theme === 'dark' ? 'folio-typst-dark' : 'folio-typst'
   const themeNameRef   = useRef(themeName)
@@ -61,8 +65,8 @@ export function Editor({ onMount: onMountProp, onContentChange, fontSize, commen
   const decorationsRef = useRef<string[]>([])
   const changeDecorationsRef = useRef<string[]>([])
   const spellDecorationsRef = useRef<string[]>([])
-  const spellCheckerRef = useRef<SpellChecker | null>(null)
   const spellEnabledRef = useRef(spellCheckEnabled)
+  const spellRunRef = useRef(0)
   const dictionarySetRef = useRef<Set<string>>(new Set())
   const ignoredWordsRef = useRef<Set<string>>(new Set())
   const spellTimerRef  = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -141,26 +145,23 @@ export function Editor({ onMount: onMountProp, onContentChange, fontSize, commen
   useEffect(() => { spellEnabledRef.current = spellCheckEnabled }, [spellCheckEnabled])
   useEffect(() => { dictionarySetRef.current = new Set(dictionary.map(w => w.toLowerCase())) }, [dictionary])
 
-  const runSpellCheck = useCallback(() => {
-    const ed = editorRef.current
-    const spell = spellCheckerRef.current
-    if (!ed || !spell || !spellEnabledRef.current) { setSpellIssues([]); return }
+  const runSpellCheck = useCallback(async () => {
+    const run = ++spellRunRef.current
+    const model = editorRef.current?.getModel()
+    if (!model || !spellEnabledRef.current) { setSpellIssues(cur => (cur.length ? [] : cur)); return }
     const combined = new Set(dictionarySetRef.current)
     for (const w of ignoredWordsRef.current) combined.add(w)
-    setSpellIssues(findSpellIssues(spell, ed.getValue(), combined))
+    const version = model.getVersionId()
+    try {
+      const issues = await findSpellIssues(model.getValue(), combined)
+      // Superseded, or the text moved on meanwhile (its own check is already scheduled).
+      if (run !== spellRunRef.current || model.isDisposed() || model.getVersionId() !== version) return
+      setSpellIssues(cur => (sameIssues(cur, issues) ? cur : issues))
+    } catch (e) { console.error('Spell check failed:', e) }
   }, [])
 
-  // Load the dictionary (lazily, once) whenever spellcheck is turned on, then check.
-  useEffect(() => {
-    if (!spellCheckEnabled) { setSpellIssues([]); return }
-    let cancelled = false
-    loadSpellChecker().then(spell => {
-      if (cancelled) return
-      spellCheckerRef.current = spell
-      runSpellCheck()
-    })
-    return () => { cancelled = true }
-  }, [spellCheckEnabled, runSpellCheck])
+  // Check (or clear the marks) as soon as spellcheck is switched on or off.
+  useEffect(() => { runSpellCheck() }, [spellCheckEnabled, runSpellCheck])
 
   // Re-filter immediately when the shared dictionary changes (no need to
   // wait for the next edit).
@@ -171,7 +172,6 @@ export function Editor({ onMount: onMountProp, onContentChange, fontSize, commen
   useEffect(() => {
     updateSpellController({
       issues: spellIssues,
-      spell: spellCheckerRef.current,
       onAddToDictionary,
       onIgnoreWord: (word: string) => {
         ignoredWordsRef.current.add(word.toLowerCase())
@@ -185,9 +185,11 @@ export function Editor({ onMount: onMountProp, onContentChange, fontSize, commen
     monaco.editor.setTheme(themeNameRef.current)
     ed.addCommand(monaco.KeyCode.F1, () => {})
     onMountProp(ed)
+    // The document may have loaded before we could listen for changes.
+    if (ed.getModel()?.getValueLength()) { onContentChange(); runSpellCheck() }
 
     ed.onDidChangeModelContent(() => {
-      onContentChange(ed.getValue())
+      onContentChange()
 
       if (spellTimerRef.current) clearTimeout(spellTimerRef.current)
       spellTimerRef.current = setTimeout(runSpellCheck, SPELL_CHECK_DEBOUNCE_MS)
@@ -308,29 +310,19 @@ export function Editor({ onMount: onMountProp, onContentChange, fontSize, commen
   }, [changes])
 
   // Render a wavy underline under words the spellchecker doesn't recognize.
-  // Suggestions are computed eagerly here (bounded by the current issue
-  // count) so they're ready for both the hover tooltip and the right-click
-  // Quick Fix menu.
+  // Corrections are looked up on demand by the hover and Quick Fix providers.
   useEffect(() => {
     const ed = editorRef.current
     const model = ed?.getModel()
     if (!ed || !model) return
 
     const lineCount = model.getLineCount()
-    const spell = spellCheckerRef.current
     const newDecorations: monaco.editor.IModelDeltaDecoration[] = spellIssues
       .filter(i => i.lineNumber <= lineCount)
-      .map(i => {
-        const suggestions = spell?.suggest(i.word).slice(0, 3) ?? []
-        const suggestionText = suggestions.length ? suggestions.map(s => `**${s}**`).join(', ') : '_no suggestions_'
-        return {
-          range: new monaco.Range(i.lineNumber, i.startColumn, i.lineNumber, i.endColumn),
-          options: {
-            inlineClassName: 'spell-error',
-            hoverMessage: { value: `Possibly misspelled — ${suggestionText}\n\nRight-click for Quick Fix.` },
-          },
-        }
-      })
+      .map(i => ({
+        range: new monaco.Range(i.lineNumber, i.startColumn, i.lineNumber, i.endColumn),
+        options: { inlineClassName: 'spell-error' },
+      }))
     spellDecorationsRef.current = ed.deltaDecorations(spellDecorationsRef.current, newDecorations)
   }, [spellIssues])
 
@@ -435,6 +427,38 @@ export function Editor({ onMount: onMountProp, onContentChange, fontSize, commen
     }
   }, [])
 
+  // Kept stable: the editor re-applies its whole configuration whenever this object changes.
+  const options = useMemo(() => ({
+    fontSize,
+    readOnly,
+    readOnlyMessage: { value: 'You have view-only access to this document' },
+    fontFamily: "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace",
+    fontLigatures: true,
+    lineHeight: 22,
+    minimap: { enabled: false },
+    scrollBeyondLastLine: false,
+    wordWrap: 'on' as const,
+    padding: { top: 20, bottom: 20 },
+    renderLineHighlight: 'gutter' as const,
+    smoothScrolling: true,
+    cursorBlinking: 'smooth' as const,
+    // Glide on jumps only: animated while typing, the caret trails behind the text.
+    cursorSmoothCaretAnimation: 'explicit' as const,
+    bracketPairColorization: { enabled: true },
+    guides: { bracketPairs: false, indentation: true },
+    lineNumbersMinChars: 3,
+    overviewRulerLanes: 0,
+    stickyScroll: { enabled: false },
+    quickSuggestions: false,
+    suggestOnTriggerCharacters: false,
+    acceptSuggestionOnEnter: 'off' as const,
+    tabCompletion: 'off' as const,
+    wordBasedSuggestions: 'off' as const,
+    parameterHints: { enabled: false },
+    contextmenu: false,
+    scrollbar: { verticalScrollbarSize: 9, horizontalScrollbarSize: 9 },
+  }), [fontSize, readOnly])
+
   return (
     <div
       ref={containerRef}
@@ -446,37 +470,9 @@ export function Editor({ onMount: onMountProp, onContentChange, fontSize, commen
         theme={themeName}
         defaultValue=""
         onMount={handleMount}
-        options={{
-          fontSize,
-          readOnly,
-          readOnlyMessage: { value: 'You have view-only access to this document' },
-          fontFamily: "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace",
-          fontLigatures: true,
-          lineHeight: 22,
-          minimap: { enabled: false },
-          scrollBeyondLastLine: false,
-          wordWrap: 'on',
-          padding: { top: 20, bottom: 20 },
-          renderLineHighlight: 'gutter',
-          smoothScrolling: true,
-          cursorBlinking: 'smooth',
-          cursorSmoothCaretAnimation: 'on',
-          bracketPairColorization: { enabled: true },
-          guides: { bracketPairs: false, indentation: true },
-          lineNumbersMinChars: 3,
-          overviewRulerLanes: 0,
-          stickyScroll: { enabled: false },
-          quickSuggestions: false,
-          suggestOnTriggerCharacters: false,
-          acceptSuggestionOnEnter: 'off',
-          tabCompletion: 'off',
-          wordBasedSuggestions: 'off',
-          parameterHints: { enabled: false },
-          contextmenu: false,
-          scrollbar: { verticalScrollbarSize: 9, horizontalScrollbarSize: 9 },
-        }}
+        options={options}
       />
       <SlashCommandPalette {...palette} onSelect={doInsert} onClose={closePalette} />
     </div>
   )
-}
+})

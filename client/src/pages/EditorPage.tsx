@@ -23,6 +23,20 @@ import { APP_NAME } from '../lib/brand'
 /** File extension for each image type that can arrive without a usable file name. */
 const IMAGE_EXTENSIONS: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'image/svg+xml': '.svg' }
 
+const SIDEBAR_KEY = 'folio-sidebar'
+
+/** Whether the sidebar is showing, remembered in this browser. Starts tucked away where space is tight. */
+function useSidebarOpen() {
+  const [open, setOpen] = useState(() => {
+    const saved = localStorage.getItem(SIDEBAR_KEY)
+    // Below 900px it covers the page (see styles.css), so it never opens by itself there.
+    if (window.innerWidth <= 900) return false
+    return saved ? saved === '1' : window.innerWidth > 1100
+  })
+  const set = useCallback((on: boolean) => { localStorage.setItem(SIDEBAR_KEY, on ? '1' : '0'); setOpen(on) }, [])
+  return [open, set] as const
+}
+
 /** Loads the document's metadata and permissions, then mounts the editor. */
 export default function EditorPage() {
   const docId = useParams().docId!
@@ -66,6 +80,9 @@ export default function EditorPage() {
   return <EditorView key={`${doc.id}:${doc.role}`} doc={doc} setDoc={setDoc} onDisconnected={onDisconnected} />
 }
 
+/** How long typing must pause before the preview is recompiled. */
+const CONTENT_PAUSE_MS = 300
+
 function EditorView({ doc, setDoc, onDisconnected }: { doc: DocMeta; setDoc: (d: DocMeta) => void; onDisconnected: () => void }) {
   const user = useUser()
   const navigate = useNavigate()
@@ -73,9 +90,28 @@ function EditorView({ doc, setDoc, onDisconnected }: { doc: DocMeta; setDoc: (d:
   const collab = useCollab(doc.id, user.name, user.color, { onDisconnected })
   const editorRef = useRef<MonacoEditor.IStandaloneCodeEditor | null>(null)
   const [editor, setEditor] = useState<MonacoEditor.IStandaloneCodeEditor | null>(null)
+  // The text as of the last short pause in typing. The editor itself never waits for this: it only
+  // feeds the preview and the list of cited references.
   const [content, setContent] = useState('')
+  const contentTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const hasContent = useRef(false)
+  const onContentChange = useCallback(() => {
+    if (contentTimer.current) clearTimeout(contentTimer.current)
+    const update = () => {
+      contentTimer.current = null
+      const model = editorRef.current?.getModel()
+      if (!model) return
+      if (model.getValueLength() > 0) hasContent.current = true
+      setContent(model.getValue())
+    }
+    // The first text to arrive is the document loading: show it straight away.
+    if (hasContent.current) contentTimer.current = setTimeout(update, CONTENT_PAUSE_MS)
+    else update()
+  }, [])
+  useEffect(() => () => { if (contentTimer.current) clearTimeout(contentTimer.current) }, [])
   const [viewMode, setViewMode] = useState<ViewMode>(() => (window.innerWidth < 900 ? 'editor' : 'split'))
   const [fontSize, setFontSize] = useState(14)
+  const [sidebarOpen, setSidebarOpen] = useSidebarOpen()
   const [dialog, setDialog] = useState<'share' | 'history' | 'trash' | 'cite' | 'template' | null>(null)
   // Wait for the first sync before compiling, so an empty placeholder is never rendered.
   const { pdfBytes, error, isCompiling, recompile, locate } = useCompiler(content, doc.id, collab.citationStyle, collab.useLibrary, collab.synced)
@@ -261,6 +297,9 @@ function EditorView({ doc, setDoc, onDisconnected }: { doc: DocMeta; setDoc: (d:
     setTimeout(() => ed.focus(), 0)
   }, [])
 
+  const openCite = useCallback(() => setDialog('cite'), [])
+  const closeSidebar = useCallback(() => setSidebarOpen(false), [setSidebarOpen])
+
   const makeCopy = async () => {
     try {
       const { id } = await api<{ id: string }>(`/docs/${doc.id}/copy`, { method: 'POST' })
@@ -316,6 +355,9 @@ function EditorView({ doc, setDoc, onDisconnected }: { doc: DocMeta; setDoc: (d:
         autoFormat={autoFormat}
         onToggleAutoFormat={setAutoFormat}
         onFormat={formatDocument}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
+        sidebarCount={collab.comments.filter(c => !c.resolved).length + collab.changes.filter(c => c.status === 'pending').length}
       />
 
       {doc.trashedAt && (
@@ -334,7 +376,7 @@ function EditorView({ doc, setDoc, onDisconnected }: { doc: DocMeta; setDoc: (d:
         <div className="panel editor-panel" style={{ flexDirection: 'column', display: viewMode === 'preview' ? 'none' : 'flex' }}>
           <Editor
             onMount={handleMount}
-            onContentChange={setContent}
+            onContentChange={onContentChange}
             fontSize={fontSize}
             comments={collab.comments}
             changes={collab.changes}
@@ -378,8 +420,10 @@ function EditorView({ doc, setDoc, onDisconnected }: { doc: DocMeta; setDoc: (d:
           onAssetsChanged={recompile}
           useLibrary={collab.useLibrary}
           onUseLibraryChange={collab.setUseLibrary}
-          onCite={() => setDialog('cite')}
+          onCite={openCite}
           content={content}
+          open={sidebarOpen}
+          onClose={closeSidebar}
         />
       </div>
 

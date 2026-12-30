@@ -133,7 +133,8 @@ export function useCollab(roomId: string, userName: string, userColor: string, {
           list.push({ clientId, name: state.user.name, color: state.user.color })
         }
       })
-      setUsers(list)
+      // Fires for every cursor move, including our own; only a change in who is here matters.
+      setUsers(cur => (cur.length === list.length && cur.every((u, i) => u.clientId === list[i].clientId && u.name === list[i].name && u.color === list[i].color) ? cur : list))
     }
     awareness.on('update', updateUsers)
 

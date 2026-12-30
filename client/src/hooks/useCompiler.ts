@@ -2,7 +2,8 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { api, apiBytes, ApiError } from '../lib/api'
 import { DEFAULT_CITATION_STYLE, type CitationStyle } from '../lib/citationStyles'
 
-const DEBOUNCE_MS = 350
+/** Groups settings changed together. The caller already waits for a pause in typing before `content` changes. */
+const DEBOUNCE_MS = 50
 
 /** Where a click on the preview leads. `offset` counts UTF-16 code units of the text that was compiled. */
 export type JumpTarget = { offset: number } | { url: string } | { page: number; x: number; y: number }

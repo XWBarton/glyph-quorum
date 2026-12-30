@@ -38,6 +38,10 @@ interface Props {
   autoFormat: boolean
   onToggleAutoFormat: (on: boolean) => void
   onFormat: () => void
+  sidebarOpen: boolean
+  onToggleSidebar: () => void
+  /** Open comments and pending suggestions, flagged on the button while the sidebar is hidden. */
+  sidebarCount: number
 }
 
 export function Toolbar(p: Props) {
@@ -141,6 +145,11 @@ export function Toolbar(p: Props) {
           <Icon name={doc.linkAccess === 'none' ? 'lock' : 'globe'} size={15} /><span className="hide-narrow">Share</span>
         </button>
         <AccountMenu />
+        <button className={`icon-btn side-toggle${p.sidebarOpen ? ' on' : ''}`} onClick={p.onToggleSidebar} aria-pressed={p.sidebarOpen}
+          title={p.sidebarOpen ? 'Hide sidebar' : 'Show sidebar'} aria-label={p.sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}>
+          <Icon name="sidebar" />
+          {!p.sidebarOpen && p.sidebarCount > 0 && <span className="side-toggle-count">{p.sidebarCount}</span>}
+        </button>
       </div>
 
       <input ref={fileInputRef} type="file" accept=".typ,.txt,image/*,.svg,.pdf,.bib" multiple hidden
