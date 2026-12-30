@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react'
+import React, { memo, useState, useRef, useEffect } from 'react'
 import * as monaco from 'monaco-editor'
 import type { Comment, UserPresence, Change, CitationStyle } from '../hooks/useCollab'
 import { ReferencesPanel } from './ReferencesPanel'
@@ -35,10 +35,11 @@ interface Props {
   onUseLibraryChange: (on: boolean) => void
   onCite: () => void
   content: string
+  open: boolean
+  onClose: () => void
 }
 
-export function Sidebar({ comments, changes, trackChanges, users, ownName, ownColor, docId, editorRef, onAddComment, onResolveComment, onAcceptChange, onRejectChange, citationStyle, onCitationStyleChange, canEdit, assetStore, onAssetsChanged, useLibrary, onUseLibraryChange, onCite, content }: Props) {
-  const [collapsed, setCollapsed] = useState(false)
+export const Sidebar = memo(function Sidebar({ comments, changes, trackChanges, users, ownName, ownColor, docId, editorRef, onAddComment, onResolveComment, onAcceptChange, onRejectChange, citationStyle, onCitationStyleChange, canEdit, assetStore, onAssetsChanged, useLibrary, onUseLibraryChange, onCite, content, open, onClose }: Props) {
   const [tab, setTab] = useState<Tab>('comments')
   const [draft, setDraft] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -68,7 +69,7 @@ export function Sidebar({ comments, changes, trackChanges, users, ownName, ownCo
     ed.focus()
   }
 
-  useEffect(() => { if (tab === 'assets' || tab === 'refs') refresh() }, [tab, refresh])
+  useEffect(() => { if (open && (tab === 'assets' || tab === 'refs')) refresh() }, [open, tab, refresh])
 
   const addComment = () => {
     const ed = editorRef.current
@@ -105,24 +106,14 @@ export function Sidebar({ comments, changes, trackChanges, users, ownName, ownCo
     { id: 'users',    label: 'People', count: users.length + 1 },
   ]
 
-  if (collapsed) {
-    return (
-      <div className="panel" style={{ flex: 'none', flexDirection: 'column', alignItems: 'center', gap: 6, padding: '8px 4px' }}>
-        <button onClick={() => setCollapsed(false)} title="Expand sidebar" style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--subtext)', fontSize: 18, lineHeight: 1, padding: 4 }}>‹</button>
-        {activeComments.length > 0 && (
-          <span style={{ fontSize: 10, fontWeight: 600, color: 'var(--accent)', background: 'var(--accent-soft)', borderRadius: 10, padding: '1px 5px' }}>{activeComments.length}</span>
-        )}
-        {pendingChanges.length > 0 && (
-          <span style={{ fontSize: 10, fontWeight: 600, color: 'var(--green)', background: 'var(--green-soft)', borderRadius: 10, padding: '1px 5px' }}>{pendingChanges.length}</span>
-        )}
-      </div>
-    )
-  }
+  // Tucked away. The toolbar button brings it back, on the same tab and with any draft intact.
+  if (!open) return null
 
   return (
-    <div className="panel hide-narrow" style={{ flex: 'none', width: 'var(--sidebar-w)', flexDirection: 'column' }}>
-      {/* Tab bar with collapse button */}
-      <div className="side-tabs" role="tablist" style={{ display: 'flex', borderBottom: '1px solid var(--line)', flexShrink: 0 }}>
+    <div className="panel sidebar">
+      {/* The tabs scroll if they do not fit; the button to hide the sidebar always stays in reach. */}
+      <div className="side-head">
+        <div className="side-tabs" role="tablist">
         {tabs.map(t => (
           <button
             key={t.id}
@@ -148,14 +139,8 @@ export function Sidebar({ comments, changes, trackChanges, users, ownName, ownCo
             {!!t.count && <span className="side-count">{t.count}</span>}
           </button>
         ))}
-        <div style={{ flex: 1 }} />
-        <button
-          onClick={() => setCollapsed(true)}
-          title="Collapse sidebar"
-          style={{ background: 'none', border: 'none', borderBottom: '2px solid transparent', cursor: 'pointer', color: 'var(--overlay)', fontSize: 13, padding: '10px 8px', flexShrink: 0, marginBottom: -1 }}
-        >
-          ›
-        </button>
+        </div>
+        <button className="icon-btn" onClick={onClose} title="Hide sidebar" aria-label="Hide sidebar"><Icon name="sidebar" /></button>
       </div>
 
       {/* Content */}
@@ -370,7 +355,7 @@ export function Sidebar({ comments, changes, trackChanges, users, ownName, ownCo
       </div>
     </div>
   )
-}
+})
 
 function UserRow({ name, color, label }: { name: string; color: string; label?: string }) {
   return (
